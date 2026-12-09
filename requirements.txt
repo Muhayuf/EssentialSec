@@ -1,0 +1,10 @@
+# Basic Necessary Tools — python dependencies
+typer>=0.27.0
+rich>=15.0.0
+requests[socks]>=2.32.0   # header scanner + socks5 proxy support (PySocks)
+
+# Not installable with pip (see README / install_tools.py):
+#   binaries : ffuf, sslscan, nuclei      -> python3 install_tools.py
+#   nikto    : perl + XML::Writer (+ Net::SSLeay for https) + nikto -> python3 install_tools.py nikto
+#              (debian/kali: sudo apt install nikto, or libxml-writer-perl libnet-ssleay-perl)
+#   IIS scan : java (JRE) + iis_shortname_scanner.jar -> python3 install_tools.py iis
