@@ -4,7 +4,7 @@
 
 **All-in-one automated scanning utility**
 
-ffuf + sslscan + nuclei + nikto + an OWASP secure-headers check + an IIS short name (8.3) scanner, running in parallel in one TUI.
+ffuf + sslscan + nuclei + nikto + an OWASP secure-headers check + an IIS short name (8.3) scanner, running in one line.
 
 `python3 main.py {web|api} <target> [--safe] [--rate N] [--reports] [--rescan] [--wordlist PATH] [--proxy IP:PORT] [-H "Name: value"] [--iis-jar PATH] [--nikto PATH] [--random-agent] [--iserver HOST]`
 
