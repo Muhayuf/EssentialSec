@@ -18,6 +18,7 @@ ffuf + sslscan + nuclei + nikto + an OWASP secure-headers check + an IIS short n
 
 - Six things run at once against the target: `ffuf` for dirs, `sslscan` for TLS, `nuclei` for vulns, [`nikto`](https://github.com/sullo/nikto) for classic web server checks (outdated software, dangerous files, risky methods, missing headers), `header`, which fetches the response headers with `requests` and grades them against the [OWASP Secure Headers](https://owasp.github.io/www-project-secure-headers/index/) recommendations, and `iis`, which runs the [IIS ShortName Scanner](https://github.com/irsdl/IIS-ShortName-Scanner) jar to find 8.3 short file/folder names.
 - **Authenticated scans:** pass your session with `-H "Cookie: sid=abc"` and `-H "Authorization: Bearer ..."` (repeatable). ffuf, nuclei, nikto, the header check and the IIS scan all send it, so you scan as the logged-in user.
+- `sslscan` isn't just the cipher list: the tool also parses sslscan's own `--xml` report for protocol versions (flags SSLv2/3 and TLS 1.0/1.1 as deprecated), `TLS_FALLBACK_SCSV`, secure renegotiation (CVE-2009-3555), TLS compression (CRIME), Heartbleed, and the certificate itself — signature algorithm, key size, expiry, self-signed, and whether it actually covers the target hostname. Each gets a `bad`/`weak`/`ok` verdict, shown above the cipher table and appended to `sslscan.txt` under "## TLS/SSL Configuration".
 - Accepted ciphers get looked up on [ciphersuite.info](https://ciphersuite.info) and rated `recommended` / `secure` / `weak` / `insecure`. The table renders in the TUI and gets appended to `sslscan.txt` as markdown.
 - The header check needs no extra binaries. It follows redirects, retries with `verify=False` if the cert is broken (noted in the log), sends a second request with a fake `Origin` to catch CORS reflection, and checks `Set-Cookie` flags while it's at it.
 - nikto's findings are parsed from its output and shown as `id / where / finding` rows (the reference link on a finding is clickable in terminals that support it). Nikto exits `0` even when it could not scan anything, so the tool reads its output instead: a `[FAIL]` line, an `ERROR:` line or a missing `1 host(s) tested` closing line marks the scan as FAILED with the reason, rather than a fake clean result.
@@ -39,7 +40,7 @@ ffuf + sslscan + nuclei + nikto + an OWASP secure-headers check + an IIS short n
 ╭──────── ESSENTIALSEC ▸ https://target.com · web ────────╮
 │     tool     status   elapsed  stat        output                │
 │ ✔   ffuf     DONE       00:02  hits 8      swagger/              │
-│ ✔   sslscan  DONE       00:07  ciphers 17  rec:6 sec:3 wk:8      │
+│ ✔   sslscan  DONE       00:07  ciphers 17  rec:6 sec:3 wk:8      │  # + TLS/SSL config checks
 │ ⠋   nuclei   RUNNING    00:40  findings 3  [info] ghost-pan…     │
 │ ✔   header   DONE       00:02  issues 8    bad:2 missing:3…      │
 │ ⠋   nikto    RUNNING    00:35  findings 4  /: Retrieved x-pow…   │
@@ -50,7 +51,7 @@ ffuf + sslscan + nuclei + nikto + an OWASP secure-headers check + an IIS short n
 Completion blocks print above the dashboard as each tool finishes:
 
 ```
-╭─────────────────── sslscan ▸ cipher analysis ───────────────────╮
+╭─────────────────── sslscan ▸ TLS/SSL analysis ───────────────────╮
 │   cipher                          tls       bits   security     │
 │  ─────────────────────────────────────────────────────────────  │
 │   TLS_AES_256_GCM_SHA384 ★        TLSv1.3    256   recommended  │

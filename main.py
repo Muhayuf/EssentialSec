@@ -48,6 +48,7 @@ import sys
 import tempfile
 import threading
 import time
+from datetime import datetime, timezone
 from xml.sax.saxutils import escape as xml_escape
 import urllib.parse
 import urllib.request
@@ -241,6 +242,7 @@ class ToolState:
         self.count = 0
         self.detail = ""  # post-run summary e.g. cipher severity counts
         self.rows = []  # parsed result rows for the completion table
+        self.tls_rows = []  # sslscan only: protocols/renegotiation/compression/Heartbleed/certificate
         self.ready = True  # False while post-processing (sslscan analysis)
         self.spinner = Spinner("dots", style=T["accent"])  # persist — frames advance with time
 
@@ -759,6 +761,8 @@ def run_sslscan(target, scans_dir, proxy=None):
                 st.detail = " ".join(
                     f"{k}:{v}" for k, v in sorted(result["stats"].items())
                 )
+            st.tls_rows = analyze_ssltest(xml, target)
+            write_tls_report(txt, st.tls_rows)
     finally:
         if relay:
             relay.stop()
@@ -881,6 +885,144 @@ def analyze_ciphers(xml_path, txt_path):
     with open(txt_path, "a") as f:
         f.write("\n".join(lines) + "\n")
     return result
+
+
+TLS_WEIGHT = {"bad": 0, "weak": 1, "info": 2, "ok": 3}
+
+
+def _parse_cert_date(s):
+    """openssl/sslscan date format, e.g. 'Jan  1 00:00:00 2026 GMT'."""
+    s = re.sub(r"\s+", " ", s.strip())
+    for fmt in ("%b %d %H:%M:%S %Y %Z", "%b %d %H:%M:%S %Y"):
+        try:
+            return datetime.strptime(s, fmt).replace(tzinfo=timezone.utc)
+        except ValueError:
+            continue
+    return None
+
+
+def _hostname_matches(host, names):
+    host = host.lower().rstrip(".")
+    for n in names:
+        n = n.lower().rstrip(".")
+        if not n:
+            continue
+        if n == host:
+            return True
+        if n.startswith("*.") and host.count(".") == n.count(".") and host.endswith(n[1:]):
+            return True
+    return False
+
+
+def analyze_ssltest(xml_path, host=None):
+    """Parse sslscan's full <ssltest> block — not just ciphers: protocol versions,
+    TLS_FALLBACK_SCSV, secure renegotiation, compression (CRIME), Heartbleed, and
+    the certificate (signature algorithm, key size, expiry, self-signed, hostname)."""
+    try:
+        test = ET.parse(xml_path).getroot().find(".//ssltest")
+    except ET.ParseError:
+        test = None
+    if test is None:
+        return []
+    rows = []
+
+    def add(item, status, note=""):
+        rows.append({"item": item, "status": status, "note": note})
+
+    secure_enabled = False
+    for p in test.findall("protocol"):
+        if p.get("enabled") != "1":
+            continue
+        typ, ver = p.get("type", ""), p.get("version", "")
+        label = f"SSLv{ver}" if typ == "ssl" else f"TLS {ver}"
+        if typ == "ssl":
+            add(label, "bad", "broken protocol (POODLE/DROWN) — disable it")
+        elif ver in ("1.0", "1.1"):
+            add(label, "weak", "deprecated (PCI DSS / all major browsers) — disable, keep 1.2+")
+        else:
+            add(label, "ok")
+            secure_enabled = True
+    if not secure_enabled:
+        add("Protocols", "bad", "neither TLS 1.2 nor 1.3 is enabled")
+
+    fb = test.find("fallback")
+    if fb is not None:
+        add("TLS_FALLBACK_SCSV", "ok" if fb.get("supported") == "1" else "weak",
+            "" if fb.get("supported") == "1" else "not supported — protocol downgrade (POODLE-style) isn't blocked")
+
+    rn = test.find("renegotiation")
+    if rn is not None:
+        add("Secure renegotiation", "ok" if rn.get("secure") == "1" else "bad",
+            "" if rn.get("secure") == "1" else "insecure renegotiation (CVE-2009-3555) — MITM can inject data")
+
+    cm = test.find("compression")
+    if cm is not None:
+        add("TLS compression", "bad" if cm.get("supported") == "1" else "ok",
+            "enabled — CRIME can recover secrets from compressed traffic" if cm.get("supported") == "1" else "")
+
+    hb = test.findall("heartbleed")
+    if hb:
+        vuln = [h.get("sslversion", "") for h in hb if h.get("vulnerable") == "1"]
+        add("Heartbleed", "bad" if vuln else "ok",
+            f"CVE-2014-0160 on {', '.join(vuln)} — patch OpenSSL now" if vuln else "")
+
+    cert = test.find("certificate")
+    if cert is not None:
+        sig = (cert.findtext("signature-algorithm") or "").strip()
+        if sig:
+            weak_sig = re.search(r"sha1|md5", sig, re.I)
+            add("Signature algorithm", "bad" if weak_sig else "ok",
+                f"{sig} is collision-prone — browsers reject it" if weak_sig else "")
+        pk = cert.find("pk")
+        if pk is not None:
+            try:
+                bits = int(pk.get("bits", "0"))
+            except ValueError:
+                bits = 0
+            typ = (pk.get("type") or "").upper()
+            if typ == "RSA" and 0 < bits < 2048:
+                add("Key size", "bad", f"{typ} {bits}-bit — recommend ≥2048-bit RSA or ECDSA")
+            elif bits:
+                add("Key size", "ok")
+        if (cert.findtext("self-signed") or "").strip().lower() == "true":
+            add("Self-signed", "weak", "untrusted by default in every browser")
+        not_after = cert.findtext("not-valid-after")
+        if not_after:
+            dt = _parse_cert_date(not_after)
+            if dt:
+                days = (dt - datetime.now(timezone.utc)).days
+                if days < 0:
+                    add("Expiry", "bad", f"expired {-days}d ago ({not_after.strip()})")
+                elif days < 30:
+                    add("Expiry", "weak", f"expires in {days}d ({not_after.strip()})")
+                else:
+                    add("Expiry", "ok", f"valid for {days}d")
+        if host:
+            names = [cert.findtext("subject", "").split("CN=")[-1].strip()]
+            names += [(a.text or "").split(":", 1)[-1].strip() for a in cert.findall("altnames/altname")]
+            names = list(dict.fromkeys(n for n in names if n))
+            bare_host = host.split(":")[0]
+            if names and not _hostname_matches(bare_host, names):
+                add("Hostname match", "weak", f"cert covers {', '.join(names)}, not {bare_host} — browsers will warn")
+
+    rows.sort(key=lambda r: TLS_WEIGHT.get(r["status"], 9))
+    return rows
+
+
+def write_tls_report(txt_path, rows):
+    if not rows:
+        return
+    lines = [
+        "",
+        "## TLS/SSL Configuration",
+        "",
+        "| Item | Status | Note |",
+        "|------|--------|------|",
+    ]
+    for r in rows:
+        lines.append(f"| {r['item']} | {r['status']} | {r['note'].replace('|', chr(92) + '|')} |")
+    with open(txt_path, "a") as f:
+        f.write("\n".join(lines) + "\n")
 
 
 IIS_CONFIG_DEFAULTS = {  # every key must exist in the jar's config xml
@@ -1245,7 +1387,7 @@ def render_dashboard(url, scan_type, scans_dir, start, proxy=None):
     )
     return Panel(
         Group(table, Text("")),
-        title=(f"[bold {T['accent']}]EssentialSec[/] [{T['title']}]▸ {url} · {scan_type}"
+        title=(f"[bold {T['accent']}]ESSENTIALSEC[/] [{T['title']}]▸ {url} · {scan_type}"
                + (f" · safe {SAFE_RATE} rps" if SAFE_RATE else "")
                + (f" · via {proxy.split('://', 1)[-1]}[/]" if proxy else "[/]")),
         subtitle=footer,
@@ -1392,29 +1534,44 @@ def nuclei_result(st, scans_dir=None, limit=15):
 
 
 def sslscan_result(st, scans_dir=None):
-    """Completion table for sslscan — cipher security analysis."""
-    if not st.rows:
-        return _result_panel("sslscan ▸ cipher analysis",
-                             Text("no ciphers analyzed", style=T["faint"]))
-    t = Table(box=box.SIMPLE_HEAD, expand=True, header_style=f"bold {T['accent']}")
-    t.add_column("cipher", ratio=1, no_wrap=True, overflow="ellipsis")
-    t.add_column("tls", style=T["text"], no_wrap=True)
-    t.add_column("bits", justify="right", style=T["text"], no_wrap=True)
-    t.add_column("security", no_wrap=True)
-    for r in st.rows:
-        name = r["name"] + (" ★" if r["preferred"] else "")
-        if r["iana"]:
-            cipher_cell = Text(
-                name, overflow="ellipsis",
-                style=Style(color=T["path"], link=f"{CIPHER_PAGE}{r['iana']}"),
+    """Completion table for sslscan — TLS/SSL configuration + cipher analysis."""
+    if not st.rows and not st.tls_rows:
+        return _result_panel("sslscan ▸ TLS/SSL analysis",
+                             Text("no results analyzed", style=T["faint"]))
+    panels = []
+    if st.tls_rows:
+        tt = Table(box=box.SIMPLE_HEAD, expand=True, header_style=f"bold {T['accent']}")
+        tt.add_column("item", no_wrap=True)
+        tt.add_column("status", no_wrap=True)
+        tt.add_column("note", ratio=1, style=T["text"], overflow="fold")
+        for r in st.tls_rows:
+            if r["status"] == "ok" and not r["note"]:
+                continue  # keep the panel focused on what needs attention
+            tt.add_row(r["item"], Text(r["status"], style=T["hdr"].get(r["status"], T["faint"])), r["note"])
+        if tt.row_count:
+            panels.append(tt)
+    if st.rows:
+        t = Table(box=box.SIMPLE_HEAD, expand=True, header_style=f"bold {T['accent']}")
+        t.add_column("cipher", ratio=1, no_wrap=True, overflow="ellipsis")
+        t.add_column("tls", style=T["text"], no_wrap=True)
+        t.add_column("bits", justify="right", style=T["text"], no_wrap=True)
+        t.add_column("security", no_wrap=True)
+        for r in st.rows:
+            name = r["name"] + (" ★" if r["preferred"] else "")
+            if r["iana"]:
+                cipher_cell = Text(
+                    name, overflow="ellipsis",
+                    style=Style(color=T["path"], link=f"{CIPHER_PAGE}{r['iana']}"),
+                )
+            else:
+                cipher_cell = Text(name, style=T["path"], overflow="ellipsis")
+            t.add_row(
+                cipher_cell, r["version"], r["bits"],
+                Text(r["security"], style=T["sec"].get(r["security"], T["faint"])),
             )
-        else:
-            cipher_cell = Text(name, style=T["path"], overflow="ellipsis")
-        t.add_row(
-            cipher_cell, r["version"], r["bits"],
-            Text(r["security"], style=T["sec"].get(r["security"], T["faint"])),
-        )
-    return _result_panel("sslscan ▸ cipher analysis", t, f"{st.detail} · ★ = preferred")
+        panels.append(t)
+    sub = f"{st.detail} · ★ = preferred" if st.detail else None
+    return _result_panel("sslscan ▸ TLS/SSL analysis", Group(*panels) if panels else Text("nothing to flag", style=T["faint"]), sub)
 
 
 def header_result(st, scans_dir=None):
@@ -1560,6 +1717,7 @@ def load_cached(scans_dir, meta):
             ss.rows = res["rows"]
             ss.count = len(res["rows"])
             ss.detail = " ".join(f"{k}:{v}" for k, v in sorted(res["stats"].items()))
+        ss.tls_rows = analyze_ssltest(xml, urllib.parse.urlparse(meta.get("target", "")).hostname or "")
     hd = STATE["header"]
     hjson = scans_dir / "headers.json"
     if hjson.is_file():
@@ -1671,7 +1829,7 @@ def fetch_wordlists(paths):
                 console.print(f"[{T['dim']}][*] fetching wordlist: {rel}[/]")
                 req = urllib.request.Request(
                     SECLISTS_RAW + urllib.parse.quote(rel),
-                    headers={"User-Agent": "essentialsec/1.0"},
+                    headers={"User-Agent": "essectialsec/1.0"},
                 )
                 data = urllib.request.urlopen(req, timeout=60).read()
             except Exception as e:
