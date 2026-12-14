@@ -145,14 +145,12 @@ TEMPLATES = {
 }
 
 BANNER = r"""
-
-                                                                                
-███████╗███████╗███████╗███████╗███╗   ██╗████████╗██╗ █████╗ ██╗     ███████╗███████╗ ██████╗
-██╔════╝██╔════╝██╔════╝██╔════╝████╗  ██║╚══██╔══╝██║██╔══██╗██║     ██╔════╝██╔════╝██╔════╝
-█████╗  ███████╗███████╗█████╗  ██╔██╗ ██║   ██║   ██║███████║██║     ███████╗█████╗  ██║     
-██╔══╝  ╚════██║╚════██║██╔══╝  ██║╚██╗██║   ██║   ██║██╔══██║██║     ╚════██║██╔══╝  ██║     
-███████╗███████║███████║███████╗██║ ╚████║   ██║   ██║██║  ██║███████╗███████║███████╗╚██████╗
-╚══════╝╚══════╝╚══════╝╚══════╝╚═╝  ╚═══╝   ╚═╝   ╚═╝╚═╝  ╚═╝╚══════╝╚══════╝╚══════╝ ╚═════╝ """
+███╗   ███╗ █████╗ ███╗   ██╗████████╗██╗   ██╗██╗
+████╗ ████║██╔══██╗████╗  ██║╚══██╔══╝██║   ██║██║
+██╔████╔██║███████║██╔██╗ ██║   ██║   ██║   ██║██║
+██║╚██╔╝██║██╔══██║██║╚██╗██║   ██║   ██║   ██║██║
+██║ ╚═╝ ██║██║  ██║██║ ╚████║   ██║   ╚██████╔╝███████╗
+╚═╝     ╚═╝╚═╝  ╚═╝╚═╝  ╚═══╝   ╚═╝    ╚═════╝ ╚══════╝"""
 
 console = Console()
 
@@ -243,6 +241,7 @@ class ToolState:
         self.detail = ""  # post-run summary e.g. cipher severity counts
         self.rows = []  # parsed result rows for the completion table
         self.tls_rows = []  # sslscan only: protocols/renegotiation/compression/Heartbleed/certificate
+        self.iis_info = {}  # iis only: parsed result/http-method/suffix/warnings/extra
         self.ready = True  # False while post-processing (sslscan analysis)
         self.spinner = Spinner("dots", style=T["accent"])  # persist — frames advance with time
 
@@ -265,8 +264,7 @@ def print_banner():
     for i, line in enumerate(lines):
         console.print(Text(line, style=f"bold {shades[i % len(shades)]}"))
     console.print(
-        Text("  [ ALL-IN-ONE SECURITY TOOLKIT ]", style=T["dim"]),
-        Text("  Recon | Scan | Exploit | Utility", style=T["dim"])
+        Text("  EssentialSec", style=T["dim"])
     )
     console.print()
 
@@ -303,6 +301,15 @@ def normalize_proxy(raw):
         console.print(f"[bold {T['err']}]✗ invalid --proxy:[/] {raw} — expected ip:port or socks5://ip:port")
         raise typer.Exit(2)
     return urllib.parse.urlparse(p).geturl()
+
+
+def normalize_scanner_list(raw, flag_name):
+    names = [n.strip().lower() for n in raw.split(",") if n.strip()]
+    bad = [n for n in names if n not in SCANNERS]
+    if bad:
+        console.print(f"[bold {T['err']}]✗ invalid {flag_name}:[/] {', '.join(bad)} — choose from {', '.join(SCANNERS)}")
+        raise typer.Exit(2)
+    return names
 
 
 def normalize_iserver(raw):
@@ -347,6 +354,87 @@ def find_nikto(opt=None):
         if found:
             return [found], ""
     return None, "nikto not found (--nikto PATH, or: python3 install_tools.py nikto)"
+
+
+NUCLEI_ENGINE_REPO = "projectdiscovery/nuclei"
+NUCLEI_TEMPLATES_REPO = "projectdiscovery/nuclei-templates"
+
+
+def _github_latest_tag(repo, timeout=4):
+    """Latest release tag for a GitHub repo, or None on any failure (offline, rate-limited, etc.)."""
+    try:
+        req = urllib.request.Request(
+            f"https://api.github.com/repos/{repo}/releases/latest",
+            headers={"User-Agent": "essentialsec", "Accept": "application/vnd.github+json"})
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            data = json.loads(resp.read().decode("utf-8", "replace"))
+        return str(data.get("tag_name") or "").strip() or None
+    except Exception:
+        return None
+
+
+def _ver_tuple(v):
+    """'v3.3.7' / '3.3.7-dev' → (3, 3, 7); () if nothing numeric to compare."""
+    v = re.split(r"[-+]", (v or "").strip().lstrip("vV"), 1)[0]
+    out = []
+    for p in v.split("."):
+        if not p.isdigit():
+            break
+        out.append(int(p))
+    return tuple(out)
+
+
+def _nuclei_local_version(flag):
+    """Run `nuclei <flag>` and pull the first vX.Y.Z-looking token out of its output."""
+    try:
+        out = subprocess.run(["nuclei", flag], capture_output=True, text=True, timeout=15)
+    except Exception:
+        return None
+    m = re.search(r"v?\d+\.\d+\.\d+(?:[.\-]\w[\w.]*)?", (out.stdout or "") + (out.stderr or ""))
+    return m.group(0) if m else None
+
+
+def check_nuclei_updates(timeout=4):
+    """Compare the installed nuclei engine/templates against GitHub's latest release.
+
+    Hits the network, so it fails open: any lookup that doesn't come back (offline,
+    rate-limited, nuclei missing) just leaves that side's *_outdated as False — this
+    never blocks a scan on its own, only an actually-confirmed-outdated version does."""
+    info = {"engine_current": _nuclei_local_version("-version"), "engine_latest": None,
+            "templates_current": _nuclei_local_version("-tv"), "templates_latest": None,
+            "engine_outdated": False, "templates_outdated": False}
+    results = {}
+
+    def fetch(key, repo):
+        results[key] = _github_latest_tag(repo, timeout)
+
+    threads = [threading.Thread(target=fetch, args=("engine", NUCLEI_ENGINE_REPO), daemon=True),
+               threading.Thread(target=fetch, args=("templates", NUCLEI_TEMPLATES_REPO), daemon=True)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join(timeout + 1)
+    info["engine_latest"] = results.get("engine")
+    info["templates_latest"] = results.get("templates")
+    if _ver_tuple(info["engine_current"]) and _ver_tuple(info["engine_latest"]):
+        info["engine_outdated"] = _ver_tuple(info["engine_current"]) < _ver_tuple(info["engine_latest"])
+    if _ver_tuple(info["templates_current"]) and _ver_tuple(info["templates_latest"]):
+        info["templates_outdated"] = _ver_tuple(info["templates_current"]) < _ver_tuple(info["templates_latest"])
+    return info
+
+
+def nuclei_update_message(info):
+    """info from check_nuclei_updates() → one skip-reason line, or "" if nothing's outdated."""
+    bits, cmds = [], []
+    if info.get("engine_outdated"):
+        bits.append(f"engine {info['engine_current']}→{info['engine_latest']}")
+        cmds.append("nuclei -update")
+    if info.get("templates_outdated"):
+        bits.append(f"templates {info['templates_current']}→{info['templates_latest']}")
+        cmds.append("nuclei -update-templates")
+    if not bits:
+        return ""
+    return f"outdated: {', '.join(bits)} — run: {' && '.join(cmds)}"
 
 
 def normalize_headers(raw):
@@ -1075,8 +1163,9 @@ def write_iis_config(path, headers=None, proxy=None, delay_ms=0, user_agent=None
 
 
 def parse_iis_output(text):
-    """IIS scanner output → {"result": str, "vulnerable": bool, "items": [...]}."""
-    info = {"result": "", "vulnerable": False, "items": []}
+    """IIS scanner output → {result, vulnerable, items, http_method, suffix, warnings, extra}."""
+    info = {"result": "", "vulnerable": False, "items": [],
+            "http_method": "", "suffix": "", "warnings": [], "extra": []}
     section = None
     for raw in text.splitlines():
         line = raw.strip()
@@ -1085,6 +1174,14 @@ def parse_iis_output(text):
             info["result"] = m.group(1).strip()
             info["vulnerable"] = info["result"].lower().startswith("vulnerable")
             continue
+        m = re.match(r"\|_ Used HTTP method:\s*(.*)", line)
+        if m:
+            info["http_method"] = m.group(1).strip()
+            continue
+        m = re.match(r"\|_ Suffix \(magic part\):\s*(.*)", line)
+        if m:
+            info["suffix"] = m.group(1).strip()
+            continue
         low = line.lower()
         if "identified director" in low:
             section = "dir"
@@ -1092,16 +1189,27 @@ def parse_iis_output(text):
         if "identified file" in low:
             section = "file"
             continue
+        if low.rstrip(":") == "warning(s)":
+            section = "warn"
+            continue
+        if re.match(r"\|_ Extra information:?\s*$", line, re.I):
+            section = "extra"
+            continue
         m = re.match(r"\|_ Actual file name\s*=\s*(.*)", line)
         if m and info["items"]:
             info["items"][-1]["actual"] = m.group(1).strip()
             continue
-        if raw.startswith("|_"):  # new top-level section ends the item list
+        if raw.startswith("|_"):  # new top-level field/section ends the item/warning/extra list
             section = None
         elif section and line.startswith("|_"):
-            name = line[2:].strip()
-            if "~" in name and ":" not in name:
-                info["items"].append({"kind": section, "name": name, "actual": ""})
+            item = line[2:].strip()
+            if section in ("dir", "file"):
+                if "~" in item and ":" not in item:
+                    info["items"].append({"kind": section, "name": item, "actual": ""})
+            elif section == "warn":
+                info["warnings"].append(item)
+            elif section == "extra":
+                info["extra"].append(item)
     return info
 
 
@@ -1109,6 +1217,7 @@ def apply_iis(st, text):
     info = parse_iis_output(text)
     st.rows = info["items"]
     st.count = len(info["items"])
+    st.iis_info = info
     dirs = sum(1 for r in st.rows if r["kind"] == "dir")
     if info["vulnerable"]:
         st.detail = f"vulnerable · {dirs} dirs, {st.count - dirs} files"
@@ -1216,10 +1325,51 @@ def parse_nikto_text(text):
     return out
 
 
-def apply_nikto(st, text):
+def parse_nikto_json(path):
+    """Findings from nikto's own -Format json report — the authoritative source.
+
+    The live, per-line counter above watches stdout as nikto streams it, but
+    long findings nikto wraps across lines (and other stdout formatting
+    quirks) can make a regex re-parse of the full captured text disagree with
+    that live tally. nikto.json doesn't have that problem, so once the scan
+    is done this is what st.rows is actually built from.
+
+    Returns None (not []) when the file is missing/unreadable/corrupt, so the
+    caller can fall back to the text parse — a genuinely empty findings list
+    from a clean parse is kept as [], not treated as "parsing failed"."""
+    if not path or not path.is_file():
+        return None
+    try:
+        data = json.loads(path.read_text(errors="replace"))
+    except json.JSONDecodeError:
+        return None
+    hosts = data if isinstance(data, list) else [data]
+    rows = []
+    for h in hosts:
+        if not isinstance(h, dict):
+            continue
+        for v in h.get("vulnerabilities") or []:
+            if not isinstance(v, dict):
+                continue
+            msg = str(v.get("msg", "")).strip()
+            ref = ""
+            m = NIKTO_SEE_RE.search(msg)
+            if m:
+                ref, msg = m.group(1), msg[:m.start()]
+            rows.append({
+                "id": str(v.get("id") or "").strip(),
+                "where": str(v.get("url") or v.get("uri") or v.get("path") or "/").strip(),
+                "msg": msg,
+                "ref": ref,
+            })
+    return rows
+
+
+def apply_nikto(st, text, json_path=None):
     info = parse_nikto_text(text)
-    st.rows = info["rows"]
-    st.count = len(info["rows"])
+    json_rows = parse_nikto_json(json_path)
+    st.rows = info["rows"] if json_rows is None else json_rows
+    st.count = len(st.rows)
     bits = []
     if info["requests"] is not None:
         bits.append(f"{info['requests']} requests")
@@ -1274,7 +1424,7 @@ def run_nikto(url, scans_dir, cmd_prefix, proxy=None, headers=None, user_agent=N
         if rc == 127:  # could not start perl / nikto at all
             return
         text = txt.read_text(errors="replace") if txt.is_file() else ""
-        info = apply_nikto(st, text)
+        info = apply_nikto(st, text, js)
         if rc != 0 or info["fail"] or not info["complete"]:
             st.status = "failed"
             st.last = info["fail"] or (f"nikto exited with code {rc}" if rc else
@@ -1601,18 +1751,42 @@ def header_result(st, scans_dir=None):
 
 
 def iis_result(st, scans_dir=None):
-    """Completion table for the IIS short name scanner."""
+    """Completion table for the IIS short name scanner — full detail, nikto-style."""
     title = "iis ▸ short name (8.3) scanner"
-    if not st.rows:
+    info = st.iis_info or {}
+    if not st.rows and not info.get("result"):
         msg = st.detail or "no result"
         return _result_panel(title, Text(msg, style=T["ok"] if "not vulnerable" in msg else T["faint"]))
-    t = Table(box=box.SIMPLE_HEAD, expand=True, header_style=f"bold {T['accent']}")
-    t.add_column("type", no_wrap=True, style=T["text"])
-    t.add_column("short name", ratio=1, no_wrap=True, overflow="ellipsis", style=T["path"])
-    t.add_column("actual name", ratio=1, no_wrap=True, overflow="ellipsis", style=T["text"])
-    for r in st.rows:
-        t.add_row("dir" if r["kind"] == "dir" else "file", r["name"], r["actual"] or "-")
-    return _result_panel(title, t, st.detail)
+
+    parts = []
+    if info.get("result"):
+        style = f"bold {T['err']}" if info.get("vulnerable") else f"bold {T['ok']}"
+        parts.append(Text(f"Result: {info['result']}", style=style))
+    if info.get("http_method"):
+        parts.append(Text(f"Used HTTP method: {info['http_method']}", style=T["text"]))
+    if info.get("suffix"):
+        parts.append(Text(f"Suffix (magic part): {info['suffix']}", style=T["text"]))
+
+    if st.rows:
+        t = Table(box=box.SIMPLE_HEAD, expand=True, header_style=f"bold {T['accent']}")
+        t.add_column("type", no_wrap=True, style=T["text"])
+        t.add_column("short name", ratio=1, no_wrap=True, overflow="ellipsis", style=T["path"])
+        t.add_column("actual name", ratio=1, no_wrap=True, overflow="ellipsis", style=T["text"])
+        for r in st.rows:
+            t.add_row("dir" if r["kind"] == "dir" else "file", r["name"], r["actual"] or "-")
+        parts.append(t)
+
+    if info.get("warnings"):
+        parts.append(Text("Warning(s):", style=f"bold {T['hdr']['weak']}"))
+        for w in info["warnings"]:
+            parts.append(Text(f"  · {w}", style=T["hdr"]["weak"]))
+
+    if info.get("extra"):
+        parts.append(Text("Extra information:", style=T["faint"]))
+        for e in info["extra"]:
+            parts.append(Text(f"  · {e}", style=T["faint"]))
+
+    return _result_panel(title, Group(*parts) if parts else Text("no result", style=T["faint"]), st.detail)
 
 
 def nikto_result(st, scans_dir=None, limit=15):
@@ -1734,7 +1908,7 @@ def load_cached(scans_dir, meta):
         STATE["iis"].status = "skipped"  # cached from a run without the IIS scan
     nikto_file = scans_dir / "nikto.txt"
     if nikto_file.is_file():
-        info = apply_nikto(STATE["nikto"], nikto_file.read_text(errors="replace"))
+        info = apply_nikto(STATE["nikto"], nikto_file.read_text(errors="replace"), scans_dir / "nikto.json")
         if info["fail"] or not info["complete"]:
             STATE["nikto"].status = "failed"
             STATE["nikto"].last = info["fail"] or "nikto ended without a result — see nikto.txt"
@@ -1765,7 +1939,7 @@ def show_cached(scans_dir, meta, url, scan_type):
 
 
 def write_meta(scans_dir, url, scan_type, wordlist, proxy=None, headers=None,
-               random_agent=False, iserver=None):
+               random_agent=False, iserver=None, only=None, skip=None):
     meta = {
         "target": url,
         "type": scan_type,
@@ -1775,6 +1949,8 @@ def write_meta(scans_dir, url, scan_type, wordlist, proxy=None, headers=None,
         "safe": SAFE_RATE,
         "random_agent": bool(random_agent),
         "iserver": iserver or "",
+        "only": ",".join(only or []),
+        "skip": ",".join(skip or []),
         "finished_at": time.time(),
         "tools": {n: s.status for n, s in STATE.items()},
     }
@@ -1829,7 +2005,7 @@ def fetch_wordlists(paths):
                 console.print(f"[{T['dim']}][*] fetching wordlist: {rel}[/]")
                 req = urllib.request.Request(
                     SECLISTS_RAW + urllib.parse.quote(rel),
-                    headers={"User-Agent": "essectialsec/1.0"},
+                    headers={"User-Agent": "essentialsec/1.0"},
                 )
                 data = urllib.request.urlopen(req, timeout=60).read()
             except Exception as e:
@@ -2036,6 +2212,14 @@ def main(
         help="interactsh server host (e.g. abc123.oastify.com) — required to run nuclei and nikto; without it "
              "both are skipped. nuclei gets it natively (-iserver); nikto has no OOB support, so it only gets an "
              "X-Forwarded-Host canary header — watch your own interactsh server for callbacks"),
+    only: Optional[str] = typer.Option(
+        None, "--only", rich_help_panel=P_SCAN,
+        help=f"run just these scanners, comma-separated (e.g. --only ffuf,nuclei) — every other one is skipped. "
+             f"Choices: {', '.join(SCANNERS)}. Can't be combined with --skip"),
+    skip: Optional[str] = typer.Option(
+        None, "--skip", rich_help_panel=P_SCAN,
+        help=f"run every scanner except these, comma-separated (e.g. --skip ffuf,sslscan). "
+             f"Choices: {', '.join(SCANNERS)}. Can't be combined with --only"),
 ):
     global T, SAFE_RATE
     if reports:
@@ -2060,6 +2244,11 @@ def main(
     if wordlist and not Path(wordlist).is_file():
         console.print(f"[bold {T['err']}]✗ wordlist not found:[/] {wordlist}")
         raise typer.Exit(2)
+    if only and skip:
+        console.print(f"[bold {T['err']}]✗ --only and --skip can't be combined[/]")
+        raise typer.Exit(2)
+    only_list = normalize_scanner_list(only, "--only") if only else []
+    skip_list = normalize_scanner_list(skip, "--skip") if skip else []
     proxy_url = normalize_proxy(proxy) if proxy else None
     headers = normalize_headers(header)
     iserver_host = normalize_iserver(iserver) if iserver else None
@@ -2093,7 +2282,9 @@ def main(
                 and meta.get("auth", "") == headers_fingerprint(headers)
                 and meta.get("safe", 0) == SAFE_RATE
                 and meta.get("random_agent", False) == bool(random_agent)
-                and meta.get("iserver", "") == (iserver_host or "")):
+                and meta.get("iserver", "") == (iserver_host or "")
+                and meta.get("only", "") == ",".join(only_list)
+                and meta.get("skip", "") == ",".join(skip_list)):
             show_cached(scans_dir, meta, url, type_name)
             return
 
@@ -2126,6 +2317,18 @@ def main(
         if STATE["nikto"].status != "skipped":
             STATE["nikto"].status, STATE["nikto"].last = (
                 "skipped", "requires --iserver HOST (interactsh server), e.g. --iserver abc123.oastify.com")
+
+    if (STATE["nuclei"].status != "skipped" and shutil.which("nuclei")
+            and not (only_list and "nuclei" not in only_list) and "nuclei" not in skip_list):
+        msg = nuclei_update_message(check_nuclei_updates())
+        if msg:
+            STATE["nuclei"].status, STATE["nuclei"].last = "skipped", msg
+
+    for name in SCANNERS:
+        if only_list and name not in only_list:
+            STATE[name].status, STATE[name].last = "skipped", "not in --only"
+        elif name in skip_list:
+            STATE[name].status, STATE[name].last = "skipped", "--skip"
 
     print_banner()
     if SAFE_RATE:
@@ -2180,7 +2383,7 @@ def main(
         console.print("\n[yellow]![/] interrupted — partial results kept in", scans_dir)
         raise typer.Exit(130)
 
-    write_meta(scans_dir, url, type_name, tmpl["ffuf_wordlist"], proxy_url, headers, random_agent, iserver_host)
+    write_meta(scans_dir, url, type_name, tmpl["ffuf_wordlist"], proxy_url, headers, random_agent, iserver_host, only_list, skip_list)
     console.print()
     print_summary(scans_dir)
 

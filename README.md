@@ -4,9 +4,9 @@
 
 **All-in-one automated scanning utility**
 
-ffuf + sslscan + nuclei + nikto + an OWASP secure-headers check + an IIS short name (8.3) scanner, running in one line.
+ffuf + sslscan + nuclei + nikto + an OWASP secure-headers check + an IIS short name (8.3) scanner, running in parallel in one TUI.
 
-`python3 main.py {web|api} <target> [--safe] [--rate N] [--reports] [--rescan] [--wordlist PATH] [--proxy IP:PORT] [-H "Name: value"] [--iis-jar PATH] [--nikto PATH] [--random-agent] [--iserver HOST]`
+`python3 main.py {web|api} <target> [--safe] [--rate N] [--reports] [--rescan] [--wordlist PATH] [--proxy IP:PORT] [-H "Name: value"] [--iis-jar PATH] [--nikto PATH] [--random-agent] [--iserver HOST] [--only ffuf,...] [--skip ffuf,...]`
 
 `python3 main.py --help` shows every option with examples
 
@@ -25,7 +25,9 @@ ffuf + sslscan + nuclei + nikto + an OWASP secure-headers check + an IIS short n
 - **`--random-agent`** sends one random browser User-Agent from every tool that can carry a custom header (ffuf, nuclei, nikto, header check, IIS jar), instead of each tool's own default string — a cheap way to dodge a WAF rule written against those defaults. It's one UA for the whole run, not rotated per request, and it never overrides a `User-Agent` you set yourself with `-H`.
 - **`--iserver HOST`** wires an interactsh (out-of-band) server into nuclei and nikto, and both are skipped without it. nuclei gets it as its own native `-iserver` flag, so OOB-dependent templates actually fire. nikto has no OOB feature to plug into, so it only gets the host as an `X-Forwarded-Host` canary header — a real SSRF-probing trick, but nothing here reads nikto's callbacks for you, so check your interactsh server yourself.
 - **ffuf redirect follow-up:** when a hit is a redirect (3xx with a `Location`), the tool follows that location once after the scan and shows what it actually leads to — so a `302` that lands on a live `200` page doesn't look like a dead end next to all the other hits.
-- The IIS scan first checks whether the server leaks short names at all. If it does, it lists the 8.3 names it found (directories and files) together with the actual names it could work out.
+- The IIS scan first checks whether the server leaks short names at all. If it does, it lists the 8.3 names it found (directories and files) together with the actual names it could work out, plus the scanner's own full report — the verdict, which HTTP method/suffix triggered it, every `Warning(s)` line, and `Extra information` (request counts, etc.) — not just the one-line summary.
+- **`--only ffuf,nikto`** / **`--skip ffuf,sslscan`** — run just a subset of the six scanners, or run all of them except a few. Comma-separated, case-insensitive, pick from `ffuf, sslscan, nuclei, nikto, header, iis`. The two can't be combined in one run.
+- Before each run, nuclei's installed engine and nuclei-templates versions are checked against GitHub's latest release. If either is behind, `nuclei` is SKIPPED with the current → latest versions and the exact update command, instead of silently scanning with stale templates. If the check itself fails (offline, GitHub rate limit, nuclei not installed), it says nothing and the scan proceeds as normal — it only ever blocks on a confirmed-outdated version, never on a failed check.
 - When a tool finishes, its results print above the live dashboard instead of making you wait for the slowest one.
 - **Safe mode (`--safe`)** for targets that must not be hammered: at most 10 requests/second in total (`--rate N` to change it), one scanner at a time, intrusive nuclei templates off. See [Safe mode](#safe-mode).
 - Results are cached: re-running the same target + profile + wordlist + proxy + session + safe setting replays the old scan. `--rescan` forces a fresh one.
@@ -89,15 +91,22 @@ Header names link to their section on the OWASP page. `ok` rows are hidden in th
 
 ```
 ╭────────────────── iis ▸ short name (8.3) scanner ──────────────────╮
+│ Result: Vulnerable!                                                │
+│ Used HTTP method: DEBUG                                            │
+│ Suffix (magic part): \a.asp                                        │
 │   type   short name            actual name                         │
 │  ────────────────────────────────────────────────────────────────  │
 │   dir    ASPNET~1              -                                   │
 │   dir    UPLOAD~1              -                                   │
 │   file   CONFIG~1.CON          CONFIG                              │
+│ Warning(s):                                                        │
+│   · Question mark character was blocked — manual check needed      │
+│ Extra information:                                                 │
+│   · Number of sent requests: 756                                   │
 ╰──────────────────── vulnerable · 2 dirs, 1 files ──────────────────╯
 ```
 
-When the server isn't affected the block just says `not vulnerable / nothing found`. The raw scanner output is in `iis.txt`.
+It can be "vulnerable" (DEBUG/OPTIONS method worked) with zero names actually resolved — the table is then just skipped and you still get the Result/method/suffix/warnings block instead of a bare "vulnerable · 0 dirs, 0 files" line. When the server isn't affected at all, the block just says `not vulnerable / nothing found`. The raw scanner output is in `iis.txt`.
 
 ```
 ╭──────────────────── nikto ▸ web server scan ────────────────────╮
@@ -160,6 +169,10 @@ python3 main.py web https://example.com \
 
 # gentle scan — max 10 requests/second, one tool at a time
 python3 main.py web https://example.com --safe
+
+# run just ffuf, or everything except ffuf and sslscan
+python3 main.py web https://example.com --only ffuf
+python3 main.py web https://example.com --skip ffuf,sslscan
 python3 main.py web https://example.com --rate 3 -w small-list.txt
 
 # help
@@ -184,8 +197,10 @@ python3 main.py --help        # also -h, or run with no arguments
 | `--nikto PATH` | Location of nikto: the `nikto.pl` file, the `nikto` folder or the `program/` folder inside it, or a `nikto` executable. Default: `./bin/nikto/`, a `nikto/` folder next to the script, then `PATH` |
 | `--random-agent` | Pick one random desktop/mobile browser User-Agent for this run and send it from every tool that takes a custom header: ffuf and nuclei (`-H`), nikto (`-Add-header`), the header check, and the IIS jar's config. One UA for the whole scan, not a fresh one per request. If you already pass your own `-H "User-Agent: ..."`, that one wins and `--random-agent` doesn't override it. sslscan is TLS-only and has nothing to send it on, so it's unaffected |
 | `--iserver HOST` | Interactsh server (out-of-band collaborator), e.g. `abc123.oastify.com` — **required to run nuclei and nikto**; without it both are SKIPPED, same as a missing binary. nuclei gets it natively (`-iserver`), so OOB-based templates (blind SSRF, RCE, etc.) work as nuclei intends. nikto has no interactsh/OOB support at all — it only gets the host planted in an `X-Forwarded-Host` header as a passive SSRF canary, so you still have to watch your own interactsh server for a callback; the tool doesn't poll it for you |
+| `--only ffuf,nikto` | Run **only** the listed scanners — everything else shows as SKIPPED (`not in --only`). Case-insensitive, comma-separated, from `ffuf, sslscan, nuclei, nikto, header, iis`. Can't be combined with `--skip` |
+| `--skip ffuf,sslscan` | Run every scanner **except** the listed ones — those show as SKIPPED (`--skip`). Same name list as `--only`. Can't be combined with `--only` |
 
-Cached results only replay when profile + wordlist + proxy + session headers + safe-mode rate + `--random-agent` + `--iserver` all match the previous run.
+Cached results only replay when profile + wordlist + proxy + session headers + safe-mode rate + `--random-agent` + `--iserver` + `--only`/`--skip` all match the previous run.
 
 ### Scan profiles
 
@@ -265,7 +280,7 @@ result/
     iis.txt                    # IIS short name scanner output
     nikto.txt                  # nikto stdout (what the findings are parsed from)
     nikto.json                 # nikto's own JSON report
-    meta.json                  # completion marker → enables cache reuse (type, wordlist, proxy, session hash, safe rate, random-agent, iserver)
+    meta.json                  # completion marker → enables cache reuse (type, wordlist, proxy, session hash, safe rate, random-agent, iserver, only/skip)
 ```
 
 `headers.txt` ends with a markdown table like:
@@ -316,6 +331,10 @@ Run `python main.py` from Windows Python and, if the tools aren't installed nati
 | `nikto` FAILED: `Unable to connect to host:port` / `Cannot resolve hostname ...` | nothing is listening there, the name doesn't resolve from your machine (with `--proxy` the proxy resolves it), or a firewall is in the way |
 | `nikto` shows `stopped early (error limit)` | nikto gave up after 20 request errors; the target is probably blocking you or rate-limiting. Check `nikto.txt`, and try again with `--safe` |
 | `nuclei` / `nikto` SKIPPED: `requires --iserver HOST` | pass `--iserver abc123.oastify.com` (your own interactsh server) — both are skipped without one |
+| `nuclei` SKIPPED: `outdated: engine/templates vX→vY — run: ...` | run the printed command(s) (`nuclei -update` and/or `nuclei -update-templates`), then rerun the scan. This only fires when a confirmed newer release exists on GitHub — offline or rate-limited checks are ignored and the scan proceeds |
+| a scanner SKIPPED: `not in --only` / `--skip` | expected — you excluded it with `--only`/`--skip`. Drop the flag (or add the name) to run it |
+| `invalid --only` / `invalid --skip` | one of the comma-separated names isn't a real scanner — valid ones are `ffuf, sslscan, nuclei, nikto, header, iis` |
+| `--only and --skip can't be combined` | pick one of the two, not both, in the same run |
 | ffuf hit's redirect shows `(?)` instead of a status | the follow-up request to that `Location` failed (unreachable, needs the same `--proxy`/`-H` but couldn't reach it, etc.) — check `ffuf_redirects.json` is even being written; `python3 'requests'` must be installed for this, same as the header check |
 | `--random-agent` doesn't seem to change anything | it's one UA for the whole run, shown nowhere in the TUI itself — check a tool's own log (`ffuf.txt`'s not useful here, but `headers.txt`'s "headers sent" line, or a packet capture) to confirm; it also never overrides a `User-Agent` you passed yourself with `-H` |
 | `iis` says `not vulnerable` on a site you know is IIS | the scanner sometimes needs a second try, and many servers aren't affected (patched, or short names disabled) — run with `--rescan` once more |
