@@ -122,30 +122,37 @@ The full nikto output is in `nikto.txt` and nikto's own JSON report in `nikto.js
 
 ## Install
 
-On Kali almost everything is already there:
+Two steps, same on Kali/Linux and Windows. If anything's still missing when you actually run a scan, the tool offers to install it right there (`[i]nstall` / `[s]kip`, plus `[w]sl` on Windows) — none of this is mandatory up front.
+
+**1. Python packages** (`pip`/`python3` not found on Windows? use `py -3` instead):
 
 ```bash
-sudo apt install python3-rich python3-requests ffuf sslscan nuclei nikto seclists default-jre
-pip3 install --break-system-packages -r requirements.txt   # typer + rich + requests[socks]
+python3 -m pip install -r requirements.txt
+# Kali/Debian "externally-managed-environment" error → add --break-system-packages
 ```
 
-You'll need `requests` + `PySocks` for the header scanner, and `stdbuf` is nice to have for streaming output. `--proxy` needs nothing extra for any of the six scanners (see [Using a proxy](#using-a-proxy)).
-
-The IIS scan needs **Java** (`java` on `PATH`) and the scanner jar. `python3 install_tools.py iis` downloads `iis_shortname_scanner.jar` into `./bin/` (the jar lives in the [`release/` folder](https://github.com/irsdl/IIS-ShortName-Scanner/tree/master/release) of the IIS-ShortName-Scanner repo, not in GitHub Releases) and checks that it really is the scanner. Or put the jar in `./bin/` / next to `main.py` yourself, or point at it with `--iis-jar`. The installer never installs Java — it just tells you what to run (`sudo apt install default-jre` on Debian/Kali). If Java or the jar is missing, only the IIS scan is skipped.
-
-nikto is a Perl script, so it needs **perl** plus the modules **XML::Writer** (always — nikto stops without it, and the tool reports that as FAILED) and **Net::SSLeay** (only for `https://` targets). `apt install nikto` pulls all of that in. Or run `python3 install_tools.py nikto`, which clones [sullo/nikto](https://github.com/sullo/nikto) (falls back to the release tarball if `git` isn't there) into `./bin/nikto/` and then tells you which perl modules are still missing and the command to install them (`sudo apt install libxml-writer-perl libnet-ssleay-perl`, or `cpan XML::Writer Net::SSLeay`). The tool looks for nikto in this order: `--nikto PATH`, `./bin/nikto/`, a `nikto/` folder next to the script, then `nikto` on `PATH`. If nikto or perl is missing, only the nikto scan is skipped. On Windows install [Strawberry Perl](https://strawberryperl.com) and the two modules with `cpan`, or let the tool re-run itself in WSL.
-
-If a binary is missing, the tool offers to install it on startup (`[i]nstall` / `[s]kip`, plus `[w]sl` on Windows), or you can run the installer yourself:
+**2. Scanner binaries** — the bundled installer grabs the right build for your OS straight from each project's GitHub releases, no admin/root, into `./bin/` (auto-added to `PATH`):
 
 ```bash
-python3 install_tools.py           # install whatever's missing
-python3 install_tools.py --all     # reinstall latest of everything
-python3 install_tools.py ffuf      # just one
-python3 install_tools.py iis       # the IIS short name scanner jar
-python3 install_tools.py nikto     # nikto (git clone into ./bin/nikto/)
+python3 install_tools.py            # install whatever's missing
+python3 install_tools.py --all      # reinstall everything
+python3 install_tools.py ffuf       # just one — also: sslscan, nuclei, iis, nikto
 ```
 
-Binaries and the IIS jar land in `./bin/` (gitignored, auto-prepended to `PATH`, no root needed). On Windows the binaries are the `.exe` builds from the GitHub releases. Wordlists ship in `./wordlist/`; if one's missing it falls back to `/usr/share/seclists/...` or gets fetched from the SecLists repo. The startup prompt only offers to install missing *binaries*; the optional IIS jar and nikto are installed with the commands above.
+`iis` and `nikto` additionally need a runtime the installer can't install for you — it only checks and tells you the exact command:
+
+| | Linux/Kali | Windows |
+|---|---|---|
+| **Java** (for `iis`) | `sudo apt install default-jre` | `winget install EclipseAdoptium.Temurin.21.JRE` |
+| **Perl + modules** (for `nikto`) | `sudo apt install perl libxml-writer-perl libnet-ssleay-perl` | install [Strawberry Perl](https://strawberryperl.com), then `cpan XML::Writer Net::SSLeay` |
+
+Missing either only skips that one scanner — everything else still runs.
+
+Kali/Debian shortcut, one line for almost all of it:
+```bash
+sudo apt install python3-rich python3-requests ffuf sslscan nuclei nikto seclists default-jre perl libxml-writer-perl libnet-ssleay-perl
+python3 -m pip install --break-system-packages -r requirements.txt
+```
 
 ## Usage
 
