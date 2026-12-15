@@ -1,4 +1,4 @@
-"""OWASP Secure Headers analysis for Basic Necessary Tools.
+"""OWASP Secure Headers analysis for EssentialSec.
 
 Fetches a URL with `requests`, then grades the response headers against the
 OWASP Secure Headers Project best practices:
@@ -23,7 +23,7 @@ try:
     import urllib3
 
     urllib3.disable_warnings(urllib3.exceptions.InsecureRequestWarning)
-except ImportError:  # surfaced as a skipped scanner by basic_necessary_tools.py
+except ImportError:  # surfaced as a skipped scanner by main.py
     requests = None
 
 try:

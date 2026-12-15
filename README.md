@@ -4,7 +4,7 @@
 
 **All-in-one automated scanning utility**
 
-ffuf + sslscan + nuclei + nikto + an OWASP secure-headers check + an IIS short name (8.3) scanner, running parallel in one TUI.
+ffuf + sslscan + nuclei + nikto + an OWASP secure-headers check + an IIS short name (8.3) scanner, running in parallel in one TUI.
 
 `python3 main.py {web|api} <target> [--safe] [--rate N] [--reports] [--rescan] [--wordlist PATH] [--proxy IP:PORT] [-H "Name: value"] [--iis-jar PATH] [--nikto PATH] [--random-agent] [--iserver HOST] [--only ffuf,...] [--skip ffuf,...]`
 
@@ -30,7 +30,7 @@ ffuf + sslscan + nuclei + nikto + an OWASP secure-headers check + an IIS short n
 - Before each run, nuclei's installed engine and nuclei-templates versions are checked against GitHub's latest release. If either is behind, `nuclei` is SKIPPED with the current → latest versions and the exact update command, instead of silently scanning with stale templates. If the check itself fails (offline, GitHub rate limit, nuclei not installed), it says nothing and the scan proceeds as normal — it only ever blocks on a confirmed-outdated version, never on a failed check.
 - When a tool finishes, its results print above the live dashboard instead of making you wait for the slowest one.
 - **Safe mode (`--safe`)** for targets that must not be hammered: at most 10 requests/second in total (`--rate N` to change it), one scanner at a time, intrusive nuclei templates off. See [Safe mode](#safe-mode).
-- Results are cached: re-running the same target + profile + wordlist + proxy + session + safe setting replays the old scan. `--rescan` forces a fresh one.
+- Results are cached: re-running the same target + profile replays the old scan — a *complete* prior scan replays no matter what else differs (even a bare `main.py web target` with no other flags), a partial one needs wordlist/proxy/session/safe/etc. to match too (see the caching note under Usage below). `--rescan` forces a fresh one.
 - `--help` / `-h` (or running with no arguments) prints all options grouped by purpose, plus examples.
 - `--reports` swaps to a light theme so tables screenshot decently.
 - Runs on Windows — if the binaries aren't there it offers to install them into `./bin/` or just re-runs itself inside WSL.
@@ -207,7 +207,14 @@ python3 main.py --help        # also -h, or run with no arguments
 | `--only ffuf,nikto` | Run **only** the listed scanners — everything else shows as SKIPPED (`not in --only`). Case-insensitive, comma-separated, from `ffuf, sslscan, nuclei, nikto, header, iis`. Can't be combined with `--skip` |
 | `--skip ffuf,sslscan` | Run every scanner **except** the listed ones — those show as SKIPPED (`--skip`). Same name list as `--only`. Can't be combined with `--only` |
 
-Cached results only replay when the **exact same target URL** (scheme, host, port, path, query — not just the host) + profile + wordlist + proxy + session headers + safe-mode rate + `--random-agent` + `--iserver` + `--only`/`--skip` all match the previous run. Results are stored per host, not per path (`result/HOST/scans/`), so scanning a different path on the same host always triggers a fresh scan rather than reusing — or overwriting — another page's results.
+Cache matching always requires the **exact same target URL** (scheme, host, port, path, query — not just the host) and the **same profile** (`web`/`api`). Results are stored per host, not per path (`result/HOST/scans/`), so scanning a different path on the same host always triggers a fresh scan rather than reusing — or overwriting — another page's results.
+
+Beyond target + profile, it depends on whether the cached run is **complete** (all six scanners actually finished — none skipped or failed):
+
+- **Complete cache** → replayed regardless of this run's `-w`/`--wordlist`, `--proxy`, `-H`, `--safe`/`--rate`, `--random-agent`, `--iserver`, `--only`/`--skip` — even if every one of them differs from what produced it, or you just ran a bare `main.py web target` with none of them at all. A finished result is more useful than forcing a rescan over flags you may not have even meant to repeat.
+- **Incomplete cache** (something skipped or failed — e.g. nuclei/nikto skipped for lack of `--iserver` last time) → every one of those flags has to match exactly, so a skip from last time doesn't quietly get replayed as if it were a real result.
+
+Either way, `--rescan` always forces a fresh scan regardless of any of this.
 
 ### Scan profiles
 
@@ -342,7 +349,7 @@ Run `python main.py` from Windows Python and, if the tools aren't installed nati
 | a scanner SKIPPED: `not in --only` / `--skip` | expected — you excluded it with `--only`/`--skip`. Drop the flag (or add the name) to run it |
 | `invalid --only` / `invalid --skip` | one of the comma-separated names isn't a real scanner — valid ones are `ffuf, sslscan, nuclei, nikto, header, iis` |
 | `--only and --skip can't be combined` | pick one of the two, not both, in the same run |
-| scan reruns instead of showing a cached result | the cache needs an *exact* match on target URL (full path/query, not just host) + every scan flag (`--proxy`, `-H`, `--safe`/`--rate`, `--random-agent`, `--iserver`, `--only`/`--skip`) vs. the run that produced `meta.json`. Any difference — a different page under the same host, a proxy that wasn't there before, one extra `-H` — is treated as a new scan on purpose. Also check `meta.json` actually exists in `result/HOST/scans/`: it's written only when a scan finishes clean, so an interrupted (Ctrl+C'd) or crashed run leaves no cache to replay next time |
+| scan reruns instead of showing a cached result | target URL (full path/query, not just host) and profile always have to match. Beyond that: if the cached run was **complete** (all six scanners finished), everything else is ignored and it replays regardless — so this almost always means that run wasn't complete (something was SKIPPED/FAILED last time), in which case `--proxy`, `-H`, `--safe`/`--rate`, `--random-agent`, `--wordlist`, `--iserver`, `--only`/`--skip` all have to match the run that produced `meta.json` exactly. A different page under the same host is always a fresh scan, by design. Also check `meta.json` actually exists in `result/HOST/scans/` at all: it's written only when a scan finishes clean, so an interrupted (Ctrl+C'd) or crashed run leaves no cache to replay next time |
 | ffuf hit's redirect shows `(?)` instead of a status | the follow-up request to that `Location` failed (unreachable, needs the same `--proxy`/`-H` but couldn't reach it, etc.) — check `ffuf_redirects.json` is even being written; `python3 'requests'` must be installed for this, same as the header check |
 | `--random-agent` doesn't seem to change anything | it's one UA for the whole run, shown nowhere in the TUI itself — check a tool's own log (`ffuf.txt`'s not useful here, but `headers.txt`'s "headers sent" line, or a packet capture) to confirm; it also never overrides a `User-Agent` you passed yourself with `-H` |
 | `iis` says `not vulnerable` on a site you know is IIS | the scanner sometimes needs a second try, and many servers aren't affected (patched, or short names disabled) — run with `--rescan` once more |

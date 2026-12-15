@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
-"""Basic Necessary Tools installer — fetches ffuf / nuclei / sslscan / the IIS scanner jar.
+"""EssentialSec installer — fetches ffuf / nuclei / sslscan / the IIS scanner jar.
 
 ffuf + nuclei install from official GitHub release binaries into ./bin
-(no root needed; basic_necessary_tools.py prepends ./bin to PATH automatically).
+(no root needed; main.py prepends ./bin to PATH automatically).
 
 sslscan:
   - Windows: prebuilt sslscan.exe from the rbsec/sslscan GitHub release zip
@@ -77,7 +77,7 @@ def err(m): print(f"[-] {m}")
 def api_latest(repo):
     req = urllib.request.Request(
         f"https://api.github.com/repos/{repo}/releases/latest",
-        headers={"User-Agent": "basic-necessary-tools-installer",
+        headers={"User-Agent": "essentialsec-installer",
                  "Accept": "application/vnd.github+json"},
     )
     with urllib.request.urlopen(req, timeout=20) as r:
@@ -85,7 +85,7 @@ def api_latest(repo):
 
 
 def download(url, dest):
-    req = urllib.request.Request(url, headers={"User-Agent": "basic-necessary-tools-installer"})
+    req = urllib.request.Request(url, headers={"User-Agent": "essentialsec-installer"})
     with urllib.request.urlopen(req, timeout=120) as r, open(dest, "wb") as f:
         total = int(r.headers.get("Content-Length") or 0)
         got = 0
@@ -316,7 +316,7 @@ def main():
     force = "--all" in sys.argv
     wanted = args or list(TOOLS)
     BIN_DIR.mkdir(exist_ok=True)
-    log(f"install dir: {BIN_DIR}  (auto-added to PATH by basic_necessary_tools.py)")
+    log(f"install dir: {BIN_DIR}  (auto-added to PATH by main.py)")
     results = {}
     for t in wanted:
         if t not in TOOLS:

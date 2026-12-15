@@ -1,4 +1,4 @@
-# Basic Necessary Tools — python dependencies
+# EssentialSec — python dependencies
 typer>=0.27.0
 rich>=15.0.0
 requests[socks]>=2.32.0   # header scanner + socks5 proxy support (PySocks)
