@@ -6,9 +6,9 @@ perl) + header (OWASP secure headers check via python requests) + iis (IIS
 short name 8.3 scanner, java jar) with a realtime TUI.
 
 Usage:
-    python3 main.py web http://example.com [--reports] [--rescan] [--wordlist PATH]
-    python3 main.py api http://example.com
-    python3 main.py --help        # full option list + examples (also -h, or no arguments)
+    python3 mian.py web http://example.com [--reports] [--rescan] [--wordlist PATH]
+    python3 mian.py api http://example.com
+    python3 mian.py --help        # full option list + examples (also -h, or no arguments)
 
 Options (run with --help for the grouped version):
     --safe       safe mode (anti-DoS): max 10 req/s in total, scanners run one at a
@@ -2143,15 +2143,15 @@ HELP_DESCRIPTION = (
 HELP_EPILOG = (
     "Examples"
     "\n\n"
-    "python3 main.py web https://example.com"
+    "python3 mian.py web https://example.com"
     "\n\n"
-    "python3 main.py api https://api.example.com --safe"
+    "python3 mian.py api https://api.example.com --safe"
     "\n\n"
-    "python3 main.py web example.com --rate 3 -w small-list.txt"
+    "python3 mian.py web example.com --rate 3 -w small-list.txt"
     "\n\n"
-    'python3 main.py web https://example.com -H "Cookie: sid=abc"'
+    'python3 mian.py web https://example.com -H "Cookie: sid=abc"'
     "\n\n"
-    "python3 main.py web example.com --proxy 127.0.0.1:8080 --rescan"
+    "python3 mian.py web example.com --proxy 127.0.0.1:8080 --rescan"
     "\n\n"
     "Results and logs: result/HOST/scans/   Docs: README.md"
 )
@@ -2279,7 +2279,8 @@ def main(
             meta = json.loads(meta_path.read_text())
         except json.JSONDecodeError:
             meta = {}
-        if (meta.get("type") == type_name
+        if (meta.get("target") == url
+                and meta.get("type") == type_name
                 and meta.get("wordlist") == str(tmpl["ffuf_wordlist"])
                 and meta.get("proxy") == (proxy_url or "")
                 and meta.get("auth", "") == headers_fingerprint(headers)

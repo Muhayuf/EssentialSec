@@ -4,7 +4,7 @@
 
 **All-in-one automated scanning utility**
 
-ffuf + sslscan + nuclei + nikto + an OWASP secure-headers check + an IIS short name (8.3) scanner, running in parallel in one TUI.
+ffuf + sslscan + nuclei + nikto + an OWASP secure-headers check + an IIS short name (8.3) scanner, running parallel in one TUI.
 
 `python3 main.py {web|api} <target> [--safe] [--rate N] [--reports] [--rescan] [--wordlist PATH] [--proxy IP:PORT] [-H "Name: value"] [--iis-jar PATH] [--nikto PATH] [--random-agent] [--iserver HOST] [--only ffuf,...] [--skip ffuf,...]`
 
@@ -207,7 +207,7 @@ python3 main.py --help        # also -h, or run with no arguments
 | `--only ffuf,nikto` | Run **only** the listed scanners — everything else shows as SKIPPED (`not in --only`). Case-insensitive, comma-separated, from `ffuf, sslscan, nuclei, nikto, header, iis`. Can't be combined with `--skip` |
 | `--skip ffuf,sslscan` | Run every scanner **except** the listed ones — those show as SKIPPED (`--skip`). Same name list as `--only`. Can't be combined with `--only` |
 
-Cached results only replay when profile + wordlist + proxy + session headers + safe-mode rate + `--random-agent` + `--iserver` + `--only`/`--skip` all match the previous run.
+Cached results only replay when the **exact same target URL** (scheme, host, port, path, query — not just the host) + profile + wordlist + proxy + session headers + safe-mode rate + `--random-agent` + `--iserver` + `--only`/`--skip` all match the previous run. Results are stored per host, not per path (`result/HOST/scans/`), so scanning a different path on the same host always triggers a fresh scan rather than reusing — or overwriting — another page's results.
 
 ### Scan profiles
 
@@ -342,6 +342,7 @@ Run `python main.py` from Windows Python and, if the tools aren't installed nati
 | a scanner SKIPPED: `not in --only` / `--skip` | expected — you excluded it with `--only`/`--skip`. Drop the flag (or add the name) to run it |
 | `invalid --only` / `invalid --skip` | one of the comma-separated names isn't a real scanner — valid ones are `ffuf, sslscan, nuclei, nikto, header, iis` |
 | `--only and --skip can't be combined` | pick one of the two, not both, in the same run |
+| scan reruns instead of showing a cached result | the cache needs an *exact* match on target URL (full path/query, not just host) + every scan flag (`--proxy`, `-H`, `--safe`/`--rate`, `--random-agent`, `--iserver`, `--only`/`--skip`) vs. the run that produced `meta.json`. Any difference — a different page under the same host, a proxy that wasn't there before, one extra `-H` — is treated as a new scan on purpose. Also check `meta.json` actually exists in `result/HOST/scans/`: it's written only when a scan finishes clean, so an interrupted (Ctrl+C'd) or crashed run leaves no cache to replay next time |
 | ffuf hit's redirect shows `(?)` instead of a status | the follow-up request to that `Location` failed (unreachable, needs the same `--proxy`/`-H` but couldn't reach it, etc.) — check `ffuf_redirects.json` is even being written; `python3 'requests'` must be installed for this, same as the header check |
 | `--random-agent` doesn't seem to change anything | it's one UA for the whole run, shown nowhere in the TUI itself — check a tool's own log (`ffuf.txt`'s not useful here, but `headers.txt`'s "headers sent" line, or a packet capture) to confirm; it also never overrides a `User-Agent` you passed yourself with `-H` |
 | `iis` says `not vulnerable` on a site you know is IIS | the scanner sometimes needs a second try, and many servers aren't affected (patched, or short names disabled) — run with `--rescan` once more |
