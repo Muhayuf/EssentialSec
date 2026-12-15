@@ -6,9 +6,9 @@ perl) + header (OWASP secure headers check via python requests) + iis (IIS
 short name 8.3 scanner, java jar) with a realtime TUI.
 
 Usage:
-    python3 mian.py web http://example.com [--reports] [--rescan] [--wordlist PATH]
-    python3 mian.py api http://example.com
-    python3 mian.py --help        # full option list + examples (also -h, or no arguments)
+    python3 main.py web http://example.com [--reports] [--rescan] [--wordlist PATH]
+    python3 main.py api http://example.com
+    python3 main.py --help        # full option list + examples (also -h, or no arguments)
 
 Options (run with --help for the grouped version):
     --safe       safe mode (anti-DoS): max 10 req/s in total, scanners run one at a
@@ -1941,6 +1941,14 @@ def show_cached(scans_dir, meta, url, scan_type):
     print_summary(scans_dir)
 
 
+def meta_is_complete(meta):
+    """True if every scanner in a cached run actually finished — none skipped
+    (missing binary, no --iserver, --only/--skip, ...) or failed. Only a cache
+    this clean is reused loosely (ignoring --wordlist/--iserver on replay)."""
+    tools = meta.get("tools") or {}
+    return bool(tools) and all(tools.get(n) == "done" for n in SCANNERS)
+
+
 def write_meta(scans_dir, url, scan_type, wordlist, proxy=None, headers=None,
                random_agent=False, iserver=None, only=None, skip=None):
     meta = {
@@ -2143,15 +2151,15 @@ HELP_DESCRIPTION = (
 HELP_EPILOG = (
     "Examples"
     "\n\n"
-    "python3 mian.py web https://example.com"
+    "python3 main.py web https://example.com"
     "\n\n"
-    "python3 mian.py api https://api.example.com --safe"
+    "python3 main.py api https://api.example.com --safe"
     "\n\n"
-    "python3 mian.py web example.com --rate 3 -w small-list.txt"
+    "python3 main.py web example.com --rate 3 -w small-list.txt"
     "\n\n"
-    'python3 mian.py web https://example.com -H "Cookie: sid=abc"'
+    'python3 main.py web https://example.com -H "Cookie: sid=abc"'
     "\n\n"
-    "python3 mian.py web example.com --proxy 127.0.0.1:8080 --rescan"
+    "python3 main.py web example.com --proxy 127.0.0.1:8080 --rescan"
     "\n\n"
     "Results and logs: result/HOST/scans/   Docs: README.md"
 )
@@ -2279,16 +2287,26 @@ def main(
             meta = json.loads(meta_path.read_text())
         except json.JSONDecodeError:
             meta = {}
+        # a *complete* cache (every scanner actually finished, none skipped/failed) is
+        # worth more than an exact flag match — replay it no matter what this run's
+        # --wordlist/--proxy/-H/--safe/--random-agent/--iserver/--only/--skip are, so
+        # a bare `main.py web target` always shows a finished prior scan instead of
+        # forcing a rescan over some flag you didn't even pass this time. An incomplete
+        # cache (anything skipped or failed) still needs an exact match on every one of
+        # those, so a skip caused by a missing --iserver last time, say, doesn't quietly
+        # get replayed as if it were a real result — only --rescan or matching flags
+        # that actually produce a real result will do.
+        complete = meta_is_complete(meta)
         if (meta.get("target") == url
                 and meta.get("type") == type_name
-                and meta.get("wordlist") == str(tmpl["ffuf_wordlist"])
-                and meta.get("proxy") == (proxy_url or "")
-                and meta.get("auth", "") == headers_fingerprint(headers)
-                and meta.get("safe", 0) == SAFE_RATE
-                and meta.get("random_agent", False) == bool(random_agent)
-                and meta.get("iserver", "") == (iserver_host or "")
-                and meta.get("only", "") == ",".join(only_list)
-                and meta.get("skip", "") == ",".join(skip_list)):
+                and (complete or Path(meta.get("wordlist", "")).name == tmpl["ffuf_wordlist"].name)
+                and (complete or meta.get("proxy") == (proxy_url or ""))
+                and (complete or meta.get("auth", "") == headers_fingerprint(headers))
+                and (complete or meta.get("safe", 0) == SAFE_RATE)
+                and (complete or meta.get("random_agent", False) == bool(random_agent))
+                and (complete or meta.get("iserver", "") == (iserver_host or ""))
+                and (complete or meta.get("only", "") == ",".join(only_list))
+                and (complete or meta.get("skip", "") == ",".join(skip_list))):
             show_cached(scans_dir, meta, url, type_name)
             return
 
