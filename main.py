@@ -26,7 +26,7 @@ Options (run with --help for the grouped version):
                  Sent by ffuf, nuclei, nikto, the header check and the IIS scan
                  (sslscan is TLS-only). "Cookie" goes to the IIS scanner's cookie field.
 
-Results are stored in result/<host>/scans/. Finished scans are reused
+Results are stored in result/<host>/. Finished scans are reused
 automatically on the next run against the same target + template.
 """
 
@@ -169,7 +169,7 @@ IIS_THREADS = 10  # be careful: high values can DoS an IIS server
 NIKTO_LOCAL = LOCAL_BIN / "nikto" / "program" / "nikto.pl"  # python3 install_tools.py nikto
 
 # ── safe mode (--safe / --rate) ─────────────────────────────────────────────
-SAFE_DEFAULT_RATE = 10   # requests/second
+SAFE_DEFAULT_RATE = 5   # requests/second
 SAFE_RATE = 0            # 0 = off; set in main() — max requests/second per scanner
 SAFE_ORDER = ("header", "sslscan", "iis", "nuclei", "nikto", "ffuf")  # lightest first
 STOP = threading.Event()  # set on Ctrl+C so the safe-mode runner starts nothing new
@@ -189,7 +189,7 @@ def _without_opt(args, opt):
 
 
 def safe_delay_ms():
-    return max(1, round(1000 / SAFE_RATE))
+    return max(1, round(1300 / SAFE_RATE))
 
 
 def run_safe_sequence(jobs):
@@ -221,7 +221,7 @@ def nikto_args():
     """Extra nikto arguments in safe mode: one request per 1/N s, no DoS test group."""
     if not SAFE_RATE:
         return []
-    return ["-Pause", f"{safe_delay_ms() / 1000:g}", "-Tuning", "x6"]  # x = all groups except 6 (DoS)
+    return ["-Pause", f"{safe_delay_ms() / 1300:g}", "-Tuning", "x6"]  # x = all groups except 6 (DoS)
 
 
 class ScanType(str, Enum):
@@ -1563,7 +1563,9 @@ def _http_style(code):
     return T["http"]["5xx"]
 
 
-def _result_panel(title, renderable, subtitle=None):
+def _result_panel(title, renderable, subtitle=None, url=None):
+    if url:
+        title = f"{title} ▸ {url}"
     return Panel(
         renderable,
         title=f"[bold {T['accent']}]{title}[/]",
@@ -1629,12 +1631,12 @@ def parse_nuclei_lines(lines):
     return rows
 
 
-def ffuf_result(st, scans_dir, limit=15):
+def ffuf_result(st, scans_dir, limit=15, url=None):
     """Completion table for ffuf — parses the md report for full result data."""
     rows = parse_ffuf_report(scans_dir / "ffuf.txt")
     if not rows:
         return _result_panel("ffuf ▸ directory discovery",
-                             Text("no hits", style=T["faint"]))
+                             Text("no hits", style=T["faint"]), url=url)
     redirects = {}
     rf = scans_dir / "ffuf_redirects.json"
     if rf.is_file():
@@ -1664,15 +1666,15 @@ def ffuf_result(st, scans_dir, limit=15):
             r["size"], r["words"], r["duration"],
         )
     sub = f"{len(rows)} hits" + (f" · showing {limit}" if len(rows) > limit else "")
-    return _result_panel("ffuf ▸ directory discovery", t, sub)
+    return _result_panel("ffuf ▸ directory discovery", t, sub, url=url)
 
 
-def nuclei_result(st, scans_dir=None, limit=15):
+def nuclei_result(st, scans_dir=None, limit=15, url=None):
     """Completion table for nuclei — parses finding lines from stdout."""
     rows = parse_nuclei_lines(st.lines)
     if not rows:
         return _result_panel("nuclei ▸ findings",
-                             Text("no findings", style=T["faint"]))
+                             Text("no findings", style=T["faint"]), url=url)
     t = Table(box=box.SIMPLE_HEAD, expand=True, header_style=f"bold {T['accent']}")
     t.add_column("severity", no_wrap=True)
     t.add_column("template", style=T["path"], no_wrap=True, overflow="ellipsis", max_width=36)
@@ -1683,14 +1685,14 @@ def nuclei_result(st, scans_dir=None, limit=15):
             r["tmpl"], r["at"],
         )
     sub = f"{len(rows)} findings" + (f" · showing {limit}" if len(rows) > limit else "")
-    return _result_panel("nuclei ▸ findings", t, sub)
+    return _result_panel("nuclei ▸ findings", t, sub, url=url)
 
 
-def sslscan_result(st, scans_dir=None):
+def sslscan_result(st, scans_dir=None, url=None):
     """Completion table for sslscan — TLS/SSL configuration + cipher analysis."""
     if not st.rows and not st.tls_rows:
         return _result_panel("sslscan ▸ TLS/SSL analysis",
-                             Text("no results analyzed", style=T["faint"]))
+                             Text("no results analyzed", style=T["faint"]), url=url)
     panels = []
     if st.tls_rows:
         tt = Table(box=box.SIMPLE_HEAD, expand=True, header_style=f"bold {T['accent']}")
@@ -1724,14 +1726,14 @@ def sslscan_result(st, scans_dir=None):
             )
         panels.append(t)
     sub = f"{st.detail} · ★ = preferred" if st.detail else None
-    return _result_panel("sslscan ▸ TLS/SSL analysis", Group(*panels) if panels else Text("nothing to flag", style=T["faint"]), sub)
+    return _result_panel("sslscan ▸ TLS/SSL analysis", Group(*panels) if panels else Text("nothing to flag", style=T["faint"]), sub, url=url)
 
 
-def header_result(st, scans_dir=None):
+def header_result(st, scans_dir=None, url=None):
     """Completion table for header — OWASP secure headers analysis."""
     if not st.rows:
         return _result_panel("header ▸ owasp secure headers",
-                             Text("no headers analyzed", style=T["faint"]))
+                             Text("no headers analyzed", style=T["faint"]), url=url)
     t = Table(box=box.SIMPLE_HEAD, expand=True, header_style=f"bold {T['accent']}")
     t.add_column("header", no_wrap=True, overflow="ellipsis", max_width=34)
     t.add_column("status", no_wrap=True)
@@ -1750,16 +1752,16 @@ def header_result(st, scans_dir=None):
     ok = sum(1 for r in st.rows if r["status"] == "ok")
     if t.row_count == 0:
         t = Text(f"all {ok} checked headers follow OWASP best practice", style=T["ok"])
-    return _result_panel("header ▸ owasp secure headers", t, f"{st.detail} · {ok} ok hidden")
+    return _result_panel("header ▸ owasp secure headers", t, f"{st.detail} · {ok} ok hidden", url=url)
 
 
-def iis_result(st, scans_dir=None):
+def iis_result(st, scans_dir=None, url=None):
     """Completion table for the IIS short name scanner — full detail, nikto-style."""
     title = "iis ▸ short name (8.3) scanner"
     info = st.iis_info or {}
     if not st.rows and not info.get("result"):
         msg = st.detail or "no result"
-        return _result_panel(title, Text(msg, style=T["ok"] if "not vulnerable" in msg else T["faint"]))
+        return _result_panel(title, Text(msg, style=T["ok"] if "not vulnerable" in msg else T["faint"]), url=url)
 
     parts = []
     if info.get("result"):
@@ -1789,16 +1791,16 @@ def iis_result(st, scans_dir=None):
         for e in info["extra"]:
             parts.append(Text(f"  · {e}", style=T["faint"]))
 
-    return _result_panel(title, Group(*parts) if parts else Text("no result", style=T["faint"]), st.detail)
+    return _result_panel(title, Group(*parts) if parts else Text("no result", style=T["faint"]), st.detail, url=url)
 
 
-def nikto_result(st, scans_dir=None, limit=15):
+def nikto_result(st, scans_dir=None, limit=15, url=None):
     """Completion table for nikto — findings parsed from its stdout."""
     title = "nikto ▸ web server scan"
     if st.status == "failed":
-        return _result_panel(title, Text(st.last or "nikto failed — see nikto.txt", style=T["err"]))
+        return _result_panel(title, Text(st.last or "nikto failed — see nikto.txt", style=T["err"]), url=url)
     if not st.rows:
-        return _result_panel(title, Text("no findings", style=T["faint"]), st.detail or None)
+        return _result_panel(title, Text("no findings", style=T["faint"]), st.detail or None, url=url)
     t = Table(box=box.SIMPLE_HEAD, expand=True, header_style=f"bold {T['accent']}")
     t.add_column("id", style=T["faint"], no_wrap=True)
     t.add_column("where", style=T["path"], no_wrap=True, overflow="ellipsis", max_width=30)
@@ -1809,7 +1811,7 @@ def nikto_result(st, scans_dir=None, limit=15):
     sub = f"{len(st.rows)} findings" + (f" · showing {limit} · all in nikto.txt" if len(st.rows) > limit else "")
     if st.detail:
         sub += f" · {st.detail}"
-    return _result_panel(title, t, sub)
+    return _result_panel(title, t, sub, url=url)
 
 
 RESULT_BUILDERS = {
@@ -1822,7 +1824,7 @@ RESULT_BUILDERS = {
 }
 
 
-def flush_completed(live, scans_dir, printed):
+def flush_completed(live, scans_dir, printed, url=None):
     """Print each tool's result block above the live dashboard, once."""
     for name in SCANNERS:
         st = STATE[name]
@@ -1835,14 +1837,17 @@ def flush_completed(live, scans_dir, printed):
             live.console.print(_result_panel(
                 f"{name} ▸ failed",
                 Text(st.last or "no output", style=T["err"]),
+                url=url,
             ))
+            live.console.print()
             continue
         try:
-            block = RESULT_BUILDERS[name](st, scans_dir)
+            block = RESULT_BUILDERS[name](st, scans_dir, url=url)
         except Exception:
             block = None
         if block is not None:
             live.console.print(block)
+            live.console.print()
 
 
 def print_summary(scans_dir):
@@ -1928,16 +1933,18 @@ def show_cached(scans_dir, meta, url, scan_type):
         Text(f"previous {scan_type} scan · {when} · use --rescan to run again",
              style=T["text"]),
     ))
+    console.print()
     for name in SCANNERS:
         st = STATE[name]
         if st.status == "skipped":
             continue
         try:
-            block = RESULT_BUILDERS[name](st, scans_dir)
+            block = RESULT_BUILDERS[name](st, scans_dir, url=url)
         except Exception:
             block = None
         if block is not None:
             console.print(block)
+            console.print()
     print_summary(scans_dir)
 
 
@@ -2161,7 +2168,7 @@ HELP_EPILOG = (
     "\n\n"
     "python3 main.py web example.com --proxy 127.0.0.1:8080 --rescan"
     "\n\n"
-    "Results and logs: result/HOST/scans/   Docs: README.md"
+    "Results and logs: result/HOST/   Docs: README.md"
 )
 
 app = typer.Typer(
@@ -2274,7 +2281,7 @@ def main(
     tmpl["ffuf_wordlist"] = effective_wordlist(tmpl["ffuf_wordlist"])
     signal.signal(signal.SIGTERM, _sigterm)
     url, sslscan_target, dirname = normalize_target(target)
-    scans_dir = RESULTS_ROOT / dirname / "scans"
+    scans_dir = RESULTS_ROOT / dirname 
     scans_dir.mkdir(parents=True, exist_ok=True)
 
     for name in SCANNERS:
@@ -2391,10 +2398,10 @@ def main(
                 t.start()
             while any(t.is_alive() for t in threads):
                 live.update(render_dashboard(url, type_name, scans_dir, start, proxy_url))
-                flush_completed(live, scans_dir, printed)
+                flush_completed(live, scans_dir, printed, url=url)
                 time.sleep(0.1)
             live.update(render_dashboard(url, type_name, scans_dir, start, proxy_url))
-            flush_completed(live, scans_dir, printed)  # final sweep
+            flush_completed(live, scans_dir, printed, url=url)  # final sweep
     except KeyboardInterrupt:
         STOP.set()  # safe mode: don't start the next scanner
         with PROC_LOCK:
