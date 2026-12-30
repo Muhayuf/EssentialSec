@@ -2293,6 +2293,7 @@ def main(
         try:
             meta = json.loads(meta_path.read_text())
         except json.JSONDecodeError:
+            console.print(f"[{T['err']}]![/] {meta_path} is corrupt/unreadable — ignoring cache, scanning fresh")
             meta = {}
         # a *complete* cache (every scanner actually finished, none skipped/failed) is
         # worth more than an exact flag match — replay it no matter what this run's
@@ -2304,18 +2305,28 @@ def main(
         # get replayed as if it were a real result — only --rescan or matching flags
         # that actually produce a real result will do.
         complete = meta_is_complete(meta)
-        if (meta.get("target") == url
-                and meta.get("type") == type_name
-                and (complete or Path(meta.get("wordlist", "")).name == tmpl["ffuf_wordlist"].name)
-                and (complete or meta.get("proxy") == (proxy_url or ""))
-                and (complete or meta.get("auth", "") == headers_fingerprint(headers))
-                and (complete or meta.get("safe", 0) == SAFE_RATE)
-                and (complete or meta.get("random_agent", False) == bool(random_agent))
-                and (complete or meta.get("iserver", "") == (iserver_host or ""))
-                and (complete or meta.get("only", "") == ",".join(only_list))
-                and (complete or meta.get("skip", "") == ",".join(skip_list))):
+        checks = {
+            "target": meta.get("target") == url,
+            "type": meta.get("type") == type_name,
+        }
+        if not complete:
+            checks.update({
+                "wordlist": Path(meta.get("wordlist", "")).name == tmpl["ffuf_wordlist"].name,
+                "proxy": meta.get("proxy") == (proxy_url or ""),
+                "headers/-H": meta.get("auth", "") == headers_fingerprint(headers),
+                "safe/rate": meta.get("safe", 0) == SAFE_RATE,
+                "random-agent": meta.get("random_agent", False) == bool(random_agent),
+                "iserver": meta.get("iserver", "") == (iserver_host or ""),
+                "only": meta.get("only", "") == ",".join(only_list),
+                "skip": meta.get("skip", "") == ",".join(skip_list),
+            })
+        if all(checks.values()):
             show_cached(scans_dir, meta, url, type_name)
             return
+        elif meta:  # there was something to compare against — say why it didn't replay
+            bad = [k for k, v in checks.items() if not v]
+            note = "" if complete else " (that run wasn't complete, so every flag has to match — use --rescan to force a fresh run and overwrite it)"
+            console.print(f"[{T['dim']}]cache not reused — differs on: {', '.join(bad)}{note}[/]")
 
     for name in TOOLS:
         if not shutil.which(name):
